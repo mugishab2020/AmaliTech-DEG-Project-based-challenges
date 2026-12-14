@@ -18,10 +18,14 @@ class IdempotencyRecord:
         self.status_code: int | None = None
         self.created_at: float = time.time()
         self.ready: asyncio.Event = asyncio.Event()
+        self.error: Exception | None = None
 
 
-# sore of the IdempotencyRecord
+# store of the IdempotencyRecord
 store: dict[str, IdempotencyRecord] = {}
+# Guards the check-then-insert sequence so concurrent requests cannot both register
+# the same idempotency key as a new in-flight payment.
+store_lock = asyncio.Lock()
 
 KEY_TTL_SECONDS = 86_400 # 24 hours
 

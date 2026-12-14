@@ -12,3 +12,4 @@ class PaymentResponse(BaseModel):
     currency: str
     transaction_id: str
     processed_at: float
+    cached: bool
