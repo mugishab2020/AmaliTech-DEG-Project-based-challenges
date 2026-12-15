@@ -31,7 +31,7 @@ The architecture is intentionally lightweight:
    ```
 4. Start the app:
    ```bash
-   uvicorn main:app --reload --host 0.0.0.0 --port 8000
+   uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
    ```
 5. Open the interactive docs:
    ```text
@@ -52,7 +52,21 @@ The architecture is intentionally lightweight:
    http://localhost:8000/docs
    ```
 
-## API Documentation
+## Swagger / API Documentation
+
+FastAPI generates interactive Swagger documentation automatically.
+
+- **Swagger UI:** `http://localhost:8000/docs`
+- **OpenAPI JSON:** `http://localhost:8000/openapi.json`
+- **Health check:** `GET http://localhost:8000/health`
+
+How to test in Swagger UI:
+1. Start the app and open `/docs`.
+2. Expand an endpoint (for example `POST /monitors/`).
+3. Click **Try it out**, fill the request body/parameters, then click **Execute**.
+4. Inspect the response code and body. Use the same page to run the full lifecycle scenarios below.
+
+## API Reference
 
 ### Monitor lifecycle
 
@@ -71,27 +85,102 @@ The architecture is intentionally lightweight:
 | ------ | ----------------- | ------------------------------ | -------- | ----- |
 | `POST` | `/heartbeat/{id}` | Reset the monitor countdown    | `200`    | `404` if monitor not found |
 
-### Example payloads
+## User-Case Testing Scenarios
 
-**Register monitor**
-```json
-POST /monitors/
-{
-  "id": "solar-farm-01",
-  "timeout": 3600,
-  "webhook_url": "https://alert-service.com/hook"
-}
-```
+These scenarios project the normal operating routine for a monitored device. Run them in Swagger UI (`/docs`) or with the `curl` commands below.
 
-**Send heartbeat**
-```text
-POST /heartbeat/solar-farm-01
-```
+### Scenario 1 — Normal device routine (register + heartbeat monitoring)
 
-**Delete monitor**
-```text
-DELETE /monitors/solar-farm-01
-```
+**Actor:** Operator registers a device; the device sends heartbeats while healthy.
+
+1. **Register the device monitor**
+   ```bash
+   curl -X POST http://localhost:8000/monitors/ \
+     -H "Content-Type: application/json" \
+     -d '{"id":"solar-farm-01","timeout":60,"webhook_url":"https://hooks.example.com/alert"}'
+   ```
+   Expected: `201` with `"status": "ACTIVE"` and a `last_heartbeat` timestamp.
+
+2. **Device sends a heartbeat (before timeout expires)**
+   ```bash
+   curl -X POST http://localhost:8000/heartbeat/solar-farm-01
+   ```
+   Expected: `200` with `"status": "ACTIVE"` and an updated `last_heartbeat`.
+
+3. **Operator checks monitor state**
+   ```bash
+   curl http://localhost:8000/monitors/solar-farm-01
+   ```
+   Expected: `200` showing the monitor is `ACTIVE`.
+
+### Scenario 2 — Maintenance routine (repairer pauses, then resumes)
+
+**Actors:** Repairer/technician is maintaining the device; operator wants to avoid false DOWN alerts.
+
+1. **Pause monitoring during maintenance** (heartbeats may stop while the device is serviced)
+   ```bash
+   curl -X POST http://localhost:8000/monitors/solar-farm-01/pause
+   ```
+   Expected: `200` with `"status": "PAUSED"`. The background checker skips paused monitors.
+
+2. **Confirm paused state**
+   ```bash
+   curl http://localhost:8000/monitors/solar-farm-01
+   ```
+   Expected: `"status": "PAUSED"`.
+
+3. **Resume after maintenance is complete** (resets the heartbeat clock)
+   ```bash
+   curl -X POST http://localhost:8000/monitors/solar-farm-01/resume
+   ```
+   Expected: `200` with `"status": "ACTIVE"` and a fresh `last_heartbeat`.
+
+4. **Device sends its next heartbeat normally**
+   ```bash
+   curl -X POST http://localhost:8000/heartbeat/solar-farm-01
+   ```
+   Expected: `200`, monitor remains `ACTIVE`.
+
+### Scenario 3 — Missed heartbeat (device goes DOWN)
+
+**Actor:** Device stops sending heartbeats; the dead man's switch fires.
+
+1. **Register a short-timeout monitor for testing**
+   ```bash
+   curl -X POST http://localhost:8000/monitors/ \
+     -H "Content-Type: application/json" \
+     -d '{"id":"weather-station-01","timeout":15}'
+   ```
+   Expected: `201`, status `ACTIVE`.
+
+2. **Do not send heartbeats and wait longer than the timeout** (background checker polls every 10s).
+   ```bash
+   sleep 20
+   curl http://localhost:8000/monitors/weather-station-01
+   ```
+   Expected: `"status": "DOWN"` (and a CRITICAL alert is logged; webhook is called if configured).
+
+3. **Recover the device by resuming/resetting or sending a heartbeat after service is restored**
+   ```bash
+   curl -X POST http://localhost:8000/monitors/weather-station-01/resume
+   ```
+   Expected: `200` with `"status": "ACTIVE"`.
+
+### Scenario 4 — Decommission a device
+
+**Actor:** Operator removes a retired monitor.
+
+1. **Delete the monitor**
+   ```bash
+   curl -X DELETE http://localhost:8000/monitors/weather-station-01 -i
+   ```
+   Expected: `204 No Content`.
+
+2. **Verify it is gone**
+   ```bash
+   curl http://localhost:8000/monitors/weather-station-01
+   ```
+   Expected: `404` monitor not found.
 
 ## The Developer's Choice: Delete Monitor Feature
 
@@ -109,20 +198,24 @@ pytest tests/ -v
 
 ## Code structure
 
+```text
 Pulse-Check/
-  ├── app/
-  │   ├── db.py              # In-memory monitor store
-  │   ├── models/
-  │   │   ├── monitor.py      # Monitor dataclass + Status enum
-  │   │   └── schemas.py      # Pydantic request/response models
-  │   ├── routes/
-  │   │   ├── monitors.py     # Monitor CRUD and lifecycle operations
-  │   │   └── heartbeats.py   # Heartbeat reset endpoint
-  │   └── tasks/
-  │       └── heartbeat_checker.py # Background timeout checker
-  ├── main.py                # FastAPI application entry point
-  ├── requirements.txt       # Python dependency list
-  ├── Dockerfile             # Docker image build instructions
-  ├── .dockerignore          # Docker build exclusions
-  ├── tests/                 # Unit tests
-  └── flowchat.png           # Architecture diagram
+├── app/
+│   ├── main.py                 # FastAPI application entry point
+│   ├── db.py                   # In-memory monitor store
+│   ├── core/
+│   │   └── logging.py          # Shared logger helper
+│   ├── models/
+│   │   ├── monitor.py          # Monitor dataclass + Status enum
+│   │   └── schemas.py          # Pydantic request/response models
+│   ├── routes/
+│   │   ├── monitors.py         # Monitor CRUD and lifecycle operations
+│   │   └── heartbeats.py       # Heartbeat reset endpoint
+│   └── tasks/
+│       └── heartbeat_checker.py # Background timeout checker
+├── tests/                      # Unit tests
+├── docker-compose.yml          # Local container run config
+├── Dockerfile                  # Docker image build instructions
+├── requirements.txt            # Python dependency list
+└── README.md
+```

@@ -27,14 +27,30 @@ async def lifespan(app: FastAPI):
         pass
 
 
+tags_metadata = [
+    {
+        "name": "Monitors",
+        "description": "Register and manage dead man's switch monitors.",
+    },
+    {
+        "name": "Heartbeat",
+        "description": "Receive device heartbeats to reset monitor countdown timers.",
+    },
+    {
+        "name": "Meta",
+        "description": "Service health and operational metadata.",
+    },
+]
+
 app = FastAPI(
     title="CritMon – Dead Man's Switch API",
     description=(
-        "Monitors for remote infrastructure devices. "
-        "Each device must ping before its timer expires or an alert fires."
+        "Monitors remote infrastructure devices using a dead man's switch pattern. "
+        "Each device must send a heartbeat before its timeout expires or the monitor is marked DOWN."
     ),
     version="1.0.0",
     lifespan=lifespan,
+    openapi_tags=tags_metadata,
 )
 
 app.include_router(monitors.router)

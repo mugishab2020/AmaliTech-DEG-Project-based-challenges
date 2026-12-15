@@ -8,7 +8,7 @@ last_heartbeat is older than its timeout, we:
 """
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -28,7 +28,7 @@ async def check_monitors() -> None:
 
 
 def _run_checks() -> None:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     for monitor in list(db.monitors.values()):
         if monitor.status != Status.ACTIVE:
             continue  # skip PAUSED and already-DOWN monitors

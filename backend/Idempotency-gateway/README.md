@@ -54,7 +54,23 @@ This diagram shows the request flow for the idempotency gateway:
 
 > In Docker mode, the service is exposed at `http://localhost:8001`.
 
-## API Documentation
+## Swagger / API Documentation
+
+FastAPI generates interactive Swagger documentation automatically.
+
+- **Swagger UI (local):** `http://localhost:8000/docs`
+- **Swagger UI (Docker compose):** `http://localhost:8001/docs`
+- **OpenAPI JSON:** `/openapi.json`
+- **Health check:** `GET /health`
+
+How to test in Swagger UI:
+1. Start the service and open `/docs`.
+2. Expand `POST /process-payment`.
+3. Click **Try it out**.
+4. Set the `Idempotency-Key` header and request body, then click **Execute**.
+5. Re-run the same request to observe idempotent replay behavior.
+
+## API Reference
 
 ### `POST /process-payment`
 
@@ -79,61 +95,96 @@ Process a payment with an `Idempotency-Key` header.
 #### Responses
 
 - `201 Created` — New payment processed.
-- `201 Created` — Duplicate request with same body; same response is returned.
-- `422 Unprocessable Entity` — Same key used with a different body.
-- `422 Unprocessable Entity` — Missing `Idempotency-Key` header.
-
-#### Example
-
-```bash
-curl -X POST http://localhost:8000/process-payment \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: order-abc-001" \
-  -d '{"amount": 100, "currency": "GHS"}'
-```
-
-```json
-{
-  "message": "Charged 100.0 GHS",
-  "amount": 100.0,
-  "currency": "GHS",
-  "transaction_id": "TX-...",
-  "processed_at": 1718000000.123
-}
-```
+- `201 Created` — Duplicate request with the same key and same body; original result is replayed (`cached: true`, may include `X-Cache-Hit: true`).
+- `422 Unprocessable Entity` — Same key reused with a different request body, or invalid/missing request data.
+- `500 Internal Server Error` — Processing failed.
 
 ### `GET /health`
 
-Check service health.
-
-```bash
-curl http://localhost:8000/health
-```
-
-```json
-{
-  "status": "ok",
-  "service": "Idempotency Gateway"
-}
-```
+Returns service health.
 
 ### `GET /admin/keys`
 
-List active idempotency keys, their status, and age. Expired keys are pruned automatically.
+Lists active idempotency keys, their status, and age. Expired keys (older than 24h) are pruned automatically.
 
-```bash
-curl http://localhost:8000/admin/keys
-```
+## User-Case Testing Scenarios
 
-```json
-{
-  "total": 2,
-  "keys": [
-    { "key": "order-abc-001", "status": "COMPLETED", "age_seconds": 42.3 },
-    { "key": "order-abc-002", "status": "PROCESSING", "age_seconds": 1.1 }
-  ]
-}
-```
+These scenarios project the normal payment routine and safe retry behavior. Use Swagger UI (`/docs`) or the `curl` commands below (use port `8001` when running with Docker compose).
+
+### Scenario 1 — Normal payment (first attempt succeeds once)
+
+**Actor:** Client submits a new payment.
+
+1. **Submit a payment with a unique idempotency key**
+   ```bash
+   curl -i -X POST http://localhost:8000/process-payment \
+     -H "Content-Type: application/json" \
+     -H "Idempotency-Key: order-abc-001" \
+     -d '{"amount": 100, "currency": "GHS"}'
+   ```
+   Expected: `201` with a response like:
+   ```json
+   {
+     "message": "Charged 100.0 GHS",
+     "amount": 100.0,
+     "currency": "GHS",
+     "transaction_id": "TX-...",
+     "processed_at": 1718000000.123,
+     "cached": false
+   }
+   ```
+
+2. **Check service health (optional)**
+   ```bash
+   curl http://localhost:8000/health
+   ```
+   Expected: `{"status":"ok","service":"Idempotency Gateway"}`.
+
+### Scenario 2 — Safe retry (same key + same body returns the same result)
+
+**Actor:** Client/network retries the same payment after a timeout or reconnect.
+
+1. **Send the exact same request again**
+   ```bash
+   curl -i -X POST http://localhost:8000/process-payment \
+     -H "Content-Type: application/json" \
+     -H "Idempotency-Key: order-abc-001" \
+     -d '{"amount": 100, "currency": "GHS"}'
+   ```
+   Expected: `201` with the **same** `transaction_id` and `"cached": true` (and `X-Cache-Hit: true` header). The payment is not processed a second time.
+
+### Scenario 3 — Conflicting reuse (same key + different body is rejected)
+
+**Actor:** Client accidentally reuses an idempotency key for a different payment.
+
+1. **Reuse the key with a different body**
+   ```bash
+   curl -i -X POST http://localhost:8000/process-payment \
+     -H "Content-Type: application/json" \
+     -H "Idempotency-Key: order-abc-001" \
+     -d '{"amount": 250, "currency": "GHS"}'
+   ```
+   Expected: `422` with detail indicating the idempotency key was already used for a different request body.
+
+### Scenario 4 — Operations visibility (admin reviews keys)
+
+**Actor:** Ops/support team inspects idempotency records.
+
+1. **List stored idempotency keys**
+   ```bash
+   curl http://localhost:8000/admin/keys
+   ```
+   Expected: `200` with totals and key records, e.g.
+   ```json
+   {
+     "total": 1,
+     "keys": [
+       { "key": "order-abc-001", "status": "COMPLETED", "age_seconds": 42.3 }
+     ]
+   }
+   ```
+
+2. **Use this view for debugging**: confirm whether a payment is `PROCESSING` or `COMPLETED`, and verify the key age (expired keys are pruned automatically after 24 hours).
 
 ## Design Decisions
 

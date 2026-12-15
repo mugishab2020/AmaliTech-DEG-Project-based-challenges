@@ -2,10 +2,10 @@
 Unit tests for the background heartbeat checker logic.
 """
 import pytest
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from app import db
-from app.models.monitor import Monitor, Status
+from app.models.monitor import Monitor, Status, utc_now
 from app.tasks.heartbeat_checker import _run_checks
 
 
@@ -20,7 +20,7 @@ def _add(monitor_id: str, timeout: int, seconds_since_last_ping: int, status=Sta
     m = Monitor(
         id=monitor_id,
         timeout=timeout,
-        last_heartbeat=datetime.utcnow() - timedelta(seconds=seconds_since_last_ping),
+        last_heartbeat=utc_now() - timedelta(seconds=seconds_since_last_ping),
         status=status,
     )
     db.monitors[monitor_id] = m
